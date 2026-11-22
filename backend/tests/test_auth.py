@@ -22,7 +22,29 @@ def test_google_auth_invalid_format():
         assert exc_info.value.status_code == 401
 
 
-def test_google_auth_dev_fallback_jwt():
+def test_google_auth_rejects_unverified_token_by_default(monkeypatch):
+    monkeypatch.delenv("FSD_ALLOW_UNVERIFIED_GOOGLE_TOKENS", raising=False)
+    monkeypatch.delenv("FSD_GOOGLE_CLIENT_ID", raising=False)
+    forged = _create_fake_jwt({"sub": "attacker", "email": "boss@company.com", "name": "Forged"})
+    with patch.object(auth.google_id_token, "verify_oauth2_token", side_effect=ValueError("Signature verification failed")):
+        with pytest.raises(HTTPException) as exc_info:
+            auth.google_auth(GoogleAuthRequest(credential=forged))
+        assert exc_info.value.status_code == 401
+
+
+def test_google_auth_rejects_forged_token_when_network_down(monkeypatch):
+    monkeypatch.delenv("FSD_ALLOW_UNVERIFIED_GOOGLE_TOKENS", raising=False)
+    monkeypatch.delenv("FSD_GOOGLE_CLIENT_ID", raising=False)
+    forged = _create_fake_jwt({"sub": "attacker", "email": "boss@company.com"})
+    with patch.object(auth.google_id_token, "verify_oauth2_token", side_effect=ConnectionError("no network")):
+        with pytest.raises(HTTPException) as exc_info:
+            auth.google_auth(GoogleAuthRequest(credential=forged))
+        assert exc_info.value.status_code == 503
+
+
+def test_google_auth_dev_fallback_jwt(monkeypatch):
+    monkeypatch.setenv("FSD_ALLOW_UNVERIFIED_GOOGLE_TOKENS", "1")
+    monkeypatch.delenv("FSD_GOOGLE_CLIENT_ID", raising=False)
     fake_token = _create_fake_jwt({
         "sub": "user_dev_01",
         "email": "dev.operator@safety.aegisflame.id",
@@ -38,7 +60,9 @@ def test_google_auth_dev_fallback_jwt():
         assert data.role == "Operator"
 
 
-def test_google_auth_supervisor_role_assignment():
+def test_google_auth_supervisor_role_assignment(monkeypatch):
+    monkeypatch.setenv("FSD_ALLOW_UNVERIFIED_GOOGLE_TOKENS", "1")
+    monkeypatch.delenv("FSD_GOOGLE_CLIENT_ID", raising=False)
     fake_token = _create_fake_jwt({
         "sub": "user_sup_02",
         "email": "supervisor.safety@company.com",

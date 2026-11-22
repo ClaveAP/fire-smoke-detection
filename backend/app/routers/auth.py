@@ -3,6 +3,7 @@
 import base64
 import json
 import logging
+import os
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
@@ -23,17 +24,34 @@ class FastTimeoutRequest(google_requests.Request):
 
 
 def _decode_unverified_payload(credential: str) -> dict:
-    """Fallback decoder for token claims without signature verification."""
+    """Decode JWT claims WITHOUT checking the signature. Only for explicit local development."""
     parts = credential.split(".")
     if len(parts) < 2:
         raise ValueError("Invalid JWT format: expected at least 2 dot-separated parts")
     payload_b64 = parts[1]
-    # Add padding if necessary
     rem = len(payload_b64) % 4
     if rem > 0:
         payload_b64 += "=" * (4 - rem)
     decoded_bytes = base64.urlsafe_b64decode(payload_b64.encode("utf-8"))
     return json.loads(decoded_bytes.decode("utf-8"))
+
+
+def _unverified_tokens_allowed() -> bool:
+    """Accept unverified tokens only when the developer opts in explicitly (default: off)."""
+    return os.getenv("FSD_ALLOW_UNVERIFIED_GOOGLE_TOKENS", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _fallback_claims(credential: str, exc: Exception, status: int) -> dict:
+    """Reject the token unless unverified fallback is explicitly enabled for local development."""
+    if not _unverified_tokens_allowed():
+        detail = "Invalid Google token" if status == 401 else "Google token verification unavailable"
+        raise HTTPException(status_code=status, detail=f"{detail}: {exc}")
+    try:
+        claims = _decode_unverified_payload(credential)
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid Google token (not a decodable JWT)")
+    logger.warning("FSD_ALLOW_UNVERIFIED_GOOGLE_TOKENS is on: using UNVERIFIED claims for email=%s", claims.get("email"))
+    return claims
 
 
 @router.post("/auth/google", response_model=UserProfileResponse)
@@ -45,7 +63,6 @@ def google_auth(payload: GoogleAuthRequest):
     In development: If FSD_GOOGLE_CLIENT_ID is not configured or Google servers are unreachable,
     extracts verified/unverified claims with warning to allow smooth local testing.
     """
-    import os
     import requests
 
     client_id = os.getenv("FSD_GOOGLE_CLIENT_ID", "").strip()
@@ -60,47 +77,16 @@ def google_auth(payload: GoogleAuthRequest):
 
     try:
         if client_id:
-            idinfo = google_id_token.verify_oauth2_token(
-                payload.credential,
-                request_transport,
-                client_id,
-            )
+            idinfo = google_id_token.verify_oauth2_token(payload.credential, request_transport, client_id)
         else:
-            # Without client_id, verify signature without audience check
-            idinfo = google_id_token.verify_oauth2_token(
-                payload.credential,
-                request_transport,
-            )
-            logger.info("Token signature verified successfully (audience check skipped in dev mode)")
+            # Without a client_id the audience cannot be checked, but the signature still must be valid.
+            idinfo = google_id_token.verify_oauth2_token(payload.credential, request_transport)
     except ValueError as exc:
         logger.warning("Google token verification failed: %s", exc)
-        # In dev mode without client_id, if format is valid JWT, fall back to payload decode for testing
-        if not client_id:
-            try:
-                idinfo = _decode_unverified_payload(payload.credential)
-                logger.warning(
-                    "FSD_GOOGLE_CLIENT_ID not set and signature verification failed — "
-                    "using decoded JWT claims for local development only: email=%s",
-                    idinfo.get("email"),
-                )
-            except Exception:
-                raise HTTPException(status_code=401, detail=f"Invalid Google token: {exc}")
-        else:
-            raise HTTPException(status_code=401, detail=f"Invalid Google token: {exc}")
+        idinfo = _fallback_claims(payload.credential, exc, status=401)
     except Exception as exc:
         logger.warning("Network or verification error verifying Google token: %s", exc)
-        # If network error in dev mode, fallback to payload decode
-        if not client_id:
-            try:
-                idinfo = _decode_unverified_payload(payload.credential)
-                logger.warning(
-                    "Google certs unreachable — decoded token payload for local testing: email=%s",
-                    idinfo.get("email"),
-                )
-            except Exception:
-                raise HTTPException(status_code=401, detail="Google token verification unreachable and token invalid")
-        else:
-            raise HTTPException(status_code=500, detail="Google token verification service error")
+        idinfo = _fallback_claims(payload.credential, exc, status=503)
 
     if not idinfo:
         raise HTTPException(status_code=401, detail="Failed to parse user profile from Google token")

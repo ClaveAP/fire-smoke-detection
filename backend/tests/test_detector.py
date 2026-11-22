@@ -75,3 +75,11 @@ def test_nms_merges_overlapping_boxes_per_class():
 )
 def test_frontend_presets(name, expected):
     assert labels(detector.detect(cv2.imread(str(PRESETS / name)))) == expected
+
+
+def test_yolo_class_mapping_is_exact():
+    from app.detection.yolo import _map_class
+
+    assert _map_class("Fire") == "fire" and _map_class("flame") == "fire" and _map_class("smoke") == "smoke"
+    assert _map_class("fire hydrant") is None  # COCO class must not be treated as fire
+    assert _map_class("person") is None

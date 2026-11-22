@@ -41,6 +41,18 @@ pip install -r requirements-yolo.txt
 # Restart server; cek GET /api/v1/health → engine
 ```
 
+### Melatih YOLOv8 dengan dataset D-Fire
+
+Dataset: [D-Fire](https://github.com/gaiasd/DFireDataset) (±21 ribu gambar, kelas `0 = smoke`, `1 = fire`). Susunan folder: `train/{images,labels}` dan `test/{images,labels}`.
+
+- **Dengan GPU gratis (disarankan):** buka [`training/train_dfire_colab.ipynb`](training/train_dfire_colab.ipynb) di Google Colab (runtime T4 GPU), lalu unduh `best.pt` ke `weights/`.
+- **Lokal:** skrip ini membuat `dfire.yaml` otomatis, melatih model, lalu menyalin `best.pt` ke `weights/`:
+  ```bash
+  python -m training.train --data-dir ../datasets/D-Fire --quick      # uji cepat di CPU (5% data, 3 epoch)
+  python -m training.train --data-dir ../datasets/D-Fire --device 0   # training penuh di GPU
+  ```
+  Training penuh di CPU laptop bisa makan waktu berhari-hari, jadi gunakan GPU/Colab.
+
 ---
 
 ## 3. Endpoint API (`/api/v1`)

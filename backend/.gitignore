@@ -7,3 +7,4 @@ data/
 cameras.json
 .env*
 !.env.example
+training/runs/

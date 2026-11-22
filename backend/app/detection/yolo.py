@@ -8,12 +8,18 @@ import numpy as np
 from .base import Detection, clamp_bbox
 
 
+FIRE_NAMES = {"fire", "fires", "flame", "flames", "wildfire"}
+SMOKE_NAMES = {"smoke", "smokes"}
+
+
 def _map_class(name: str) -> Optional[str]:
-    lowered = name.lower()
-    if "smoke" in lowered:
-        return "smoke"
-    if "fire" in lowered or "flame" in lowered:
+    """Map a model class name to fire/smoke by exact name (substring matching would turn COCO's
+    'fire hydrant' into fire)."""
+    normalized = name.strip().lower().replace("-", " ").replace("_", " ")
+    if normalized in FIRE_NAMES:
         return "fire"
+    if normalized in SMOKE_NAMES:
+        return "smoke"
     return None
 
 
@@ -31,6 +37,8 @@ class YoloDetector:
         self.class_map = {idx: _map_class(n) for idx, n in names.items()}
         if not any(self.class_map.values()):
             raise ValueError(f"Weights {weights} have no fire/smoke classes: {list(names.values())}")
+        # First inference initializes kernels and is several times slower; pay that cost at startup.
+        self.detect(np.zeros((320, 320, 3), np.uint8))
 
     def detect(self, image: np.ndarray, motion_mask: Optional[np.ndarray] = None) -> List[Detection]:
         H, W = image.shape[:2]
